@@ -96,3 +96,39 @@ def test_track_video_filters_classes_and_writes_output(tmp_path: Path) -> None:
 def test_tracker_config_rejects_invalid_tracker() -> None:
     with pytest.raises(ValueError, match="Unsupported tracker"):
         TrackerConfig(tracker_type="invalid")  # type: ignore[arg-type]
+
+
+def test_track_camera_with_mock_capture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    class _FakeCapture:
+        def isOpened(self) -> bool:
+            return True
+
+        def get(self, prop: int) -> float:
+            if prop == cv2.CAP_PROP_FRAME_WIDTH:
+                return 160.0
+            if prop == cv2.CAP_PROP_FRAME_HEIGHT:
+                return 120.0
+            return 15.0
+
+        def read(self):
+            return True, np.zeros((120, 160, 3), dtype=np.uint8)
+
+        def release(self) -> None:
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _idx: _FakeCapture())
+
+    output_video = tmp_path / "cam.mp4"
+    service = ObjectTrackerService(model_loader=lambda _: _FakeYOLO())
+    result = service.track_camera(
+        camera_index=0,
+        selected_classes=["person"],
+        output_path=output_video,
+        show_window=False,
+        max_frames=3,
+    )
+
+    assert result.processed_frames == 3
+    assert result.unique_track_count == 1
+    assert result.counts_by_class == {"person": 1}
+    assert output_video.exists() and output_video.stat().st_size > 0

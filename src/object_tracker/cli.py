@@ -54,6 +54,47 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.25,
         help="Detection confidence threshold (default: 0.25).",
     )
+    camera_parser = subparsers.add_parser(
+        "camera", help="Run live object tracking from your webcam."
+    )
+    camera_parser.add_argument(
+        "--index",
+        type=int,
+        default=0,
+        help="Camera device index (default: 0).",
+    )
+    camera_parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional MP4 path to record the tracked webcam feed.",
+    )
+    camera_parser.add_argument(
+        "-c",
+        "--classes",
+        nargs="*",
+        default=None,
+        help="COCO class names or IDs to track (e.g. --classes person 'cell phone').",
+    )
+    camera_parser.add_argument(
+        "-t",
+        "--tracker",
+        choices=SUPPORTED_TRACKERS,
+        default="bytetrack",
+        help="Tracking algorithm to use (default: bytetrack).",
+    )
+    camera_parser.add_argument(
+        "--model",
+        default="yolo26n.pt",
+        help="Ultralytics YOLO model name or weights path (default: yolo26n.pt).",
+    )
+    camera_parser.add_argument(
+        "--conf",
+        type=float,
+        default=0.25,
+        help="Detection confidence threshold (default: 0.25).",
+    )
     return parser
 
 
@@ -87,6 +128,26 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"Done! Saved {result.output_video_path} "
             f"({result.processed_frames} frames, {result.unique_track_count} unique tracks, "
             f"counts={result.counts_by_class})."
+        )
+        return
+
+    if args.command == "camera":
+        config = TrackerConfig(
+            model_name=args.model,
+            tracker_type=args.tracker,
+            confidence=args.conf,
+        )
+        service = ObjectTrackerService(config=config)
+        result = service.track_camera(
+            camera_index=args.index,
+            selected_classes=args.classes,
+            output_path=args.output,
+        )
+        saved_msg = f", saved={result.output_video_path}" if result.output_video_path else ""
+        print(
+            f"Camera session ended ({result.processed_frames} frames, "
+            f"{result.unique_track_count} unique tracks, counts={result.counts_by_class}"
+            f"{saved_msg})."
         )
 
 

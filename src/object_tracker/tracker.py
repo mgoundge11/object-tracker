@@ -49,7 +49,7 @@ class TrackerConfig:
 class TrackingResult:
     """Summary metrics and output artifact path from a completed tracking run."""
 
-    output_video_path: Path
+    output_video_path: Path | None
     tracker_type: str
     model_name: str
     selected_classes: list[str]
@@ -129,6 +129,52 @@ class ObjectTrackerService:
                 self._model = YOLO(self.config.model_name)
         return self._model
 
+    def _resolve_tracker_and_classes(
+        self,
+        selected_classes: Sequence[str | int] | None,
+        tracker_type: TrackerName | None,
+    ) -> tuple[TrackerName, list[int] | None, list[str]]:
+        active_tracker: TrackerName = tracker_type or self.config.tracker_type
+        if active_tracker not in SUPPORTED_TRACKERS:
+            raise ValueError(
+                f"Unsupported tracker '{active_tracker}'. Choose from {SUPPORTED_TRACKERS}."
+            )
+        class_ids = resolve_class_ids(selected_classes)
+        selected_names = [COCO_CLASSES[cid] for cid in class_ids] if class_ids else ["all"]
+        return active_tracker, class_ids, selected_names
+
+    def _track_and_annotate_frame(
+        self,
+        model: Any,
+        frame: Any,
+        active_tracker: TrackerName,
+        class_ids: list[int] | None,
+        track_history: dict[int, deque[tuple[int, int]]],
+        all_unique_ids: set[int],
+        unique_ids_by_class: dict[str, set[int]],
+    ) -> Any:
+        results = model.track(
+            frame,
+            persist=True,
+            tracker=f"{active_tracker}.yaml",
+            classes=class_ids,
+            conf=self.config.confidence,
+            iou=self.config.iou,
+            imgsz=self.config.imgsz,
+            verbose=False,
+        )
+        detections = _extract_detections(results[0]) if results else []
+        for det in detections:
+            all_unique_ids.add(det.track_id)
+            unique_ids_by_class[det.class_name].add(det.track_id)
+
+        return draw_tracked_frame(
+            frame,
+            detections,
+            track_history=track_history,
+            draw_trails=self.config.draw_trails,
+        )
+
     def track_video(
         self,
         input_path: str | Path,
@@ -143,15 +189,9 @@ class ObjectTrackerService:
         if not src.exists():
             raise FileNotFoundError(f"Input video not found: {src}")
 
-        active_tracker: TrackerName = tracker_type or self.config.tracker_type
-        if active_tracker not in SUPPORTED_TRACKERS:
-            raise ValueError(
-                f"Unsupported tracker '{active_tracker}'. Choose from {SUPPORTED_TRACKERS}."
-            )
-
-        class_ids = resolve_class_ids(selected_classes)
-        selected_names = [COCO_CLASSES[cid] for cid in class_ids] if class_ids else ["all"]
-
+        active_tracker, class_ids, selected_names = self._resolve_tracker_and_classes(
+            selected_classes, tracker_type
+        )
         meta = get_video_metadata(src)
         model = self.get_model()
         _reset_predictor_trackers(model)
@@ -179,27 +219,14 @@ class ObjectTrackerService:
                         frame_index += 1
                         continue
 
-                    results = model.track(
-                        frame,
-                        persist=True,
-                        tracker=f"{active_tracker}.yaml",
-                        classes=class_ids,
-                        conf=self.config.confidence,
-                        iou=self.config.iou,
-                        imgsz=self.config.imgsz,
-                        verbose=False,
-                    )
-
-                    detections = _extract_detections(results[0]) if results else []
-                    for det in detections:
-                        all_unique_ids.add(det.track_id)
-                        unique_ids_by_class[det.class_name].add(det.track_id)
-
-                    annotated = draw_tracked_frame(
-                        frame,
-                        detections,
+                    annotated = self._track_and_annotate_frame(
+                        model=model,
+                        frame=frame,
+                        active_tracker=active_tracker,
+                        class_ids=class_ids,
                         track_history=track_history,
-                        draw_trails=self.config.draw_trails,
+                        all_unique_ids=all_unique_ids,
+                        unique_ids_by_class=unique_ids_by_class,
                     )
                     writer.write(annotated)
 
@@ -224,6 +251,86 @@ class ObjectTrackerService:
             processed_frames=processed_frames,
             fps=round(output_fps, 2),
             duration_seconds=meta.duration_seconds,
+            unique_track_count=len(all_unique_ids),
+            counts_by_class=counts_by_class,
+        )
+
+    def track_camera(
+        self,
+        camera_index: int = 0,
+        selected_classes: Sequence[str | int] | None = None,
+        tracker_type: TrackerName | None = None,
+        output_path: str | Path | None = None,
+        show_window: bool = True,
+        max_frames: int | None = None,
+    ) -> TrackingResult:
+        """Run live object tracking from a webcam, optionally saving an annotated MP4."""
+        active_tracker, class_ids, selected_names = self._resolve_tracker_and_classes(
+            selected_classes, tracker_type
+        )
+        model = self.get_model()
+        _reset_predictor_trackers(model)
+
+        cap = cv2.VideoCapture(camera_index)
+        if not cap.isOpened():
+            raise RuntimeError(f"Unable to open camera at index {camera_index}.")
+
+        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 640
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
+        fps = float(cap.get(cv2.CAP_PROP_FPS)) or 30.0
+        dst = Path(output_path) if output_path is not None else None
+
+        track_history: dict[int, deque[tuple[int, int]]] = {}
+        unique_ids_by_class: dict[str, set[int]] = defaultdict(set)
+        all_unique_ids: set[int] = set()
+        processed_frames = 0
+        window_title = "YOLO26 Object Tracker (press 'q' or Esc to quit)"
+
+        writer = BrowserVideoWriter(dst, width, height, fps) if dst is not None else None
+        try:
+            while max_frames is None or processed_frames < max_frames:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+
+                annotated = self._track_and_annotate_frame(
+                    model=model,
+                    frame=frame,
+                    active_tracker=active_tracker,
+                    class_ids=class_ids,
+                    track_history=track_history,
+                    all_unique_ids=all_unique_ids,
+                    unique_ids_by_class=unique_ids_by_class,
+                )
+                if writer is not None:
+                    writer.write(annotated)
+                processed_frames += 1
+
+                if show_window:
+                    cv2.imshow(window_title, annotated)
+                    key = cv2.waitKey(1) & 0xFF
+                    if key in (ord("q"), 27):
+                        break
+        finally:
+            cap.release()
+            if writer is not None:
+                writer.close()
+            if show_window:
+                cv2.destroyAllWindows()
+
+        counts_by_class = {
+            cls_name: len(track_ids)
+            for cls_name, track_ids in sorted(unique_ids_by_class.items())
+        }
+        return TrackingResult(
+            output_video_path=dst,
+            tracker_type=active_tracker,
+            model_name=self.config.model_name,
+            selected_classes=selected_names,
+            total_frames=processed_frames,
+            processed_frames=processed_frames,
+            fps=round(fps, 2),
+            duration_seconds=round(processed_frames / fps, 2) if fps > 0 else 0.0,
             unique_track_count=len(all_unique_ids),
             counts_by_class=counts_by_class,
         )
