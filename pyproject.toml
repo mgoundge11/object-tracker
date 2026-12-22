@@ -8,7 +8,11 @@ version = "0.1.0"
 description = "Video object detection and tracking web app using YOLO26, FastAPI, and ByteTrack/BoT-SORT."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "av>=13.0.0",
+    "numpy>=1.26.0,<3.0.0",
+    "ultralytics>=8.3.0",
+]
 
 [project.scripts]
 object-tracker = "object_tracker.cli:main"
