@@ -95,6 +95,24 @@ def _build_parser() -> argparse.ArgumentParser:
         default=0.25,
         help="Detection confidence threshold (default: 0.25).",
     )
+
+    serve_parser = subparsers.add_parser("serve", help="Start the FastAPI web server.")
+    serve_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host address to bind (default: 127.0.0.1).",
+    )
+    serve_parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Port to listen on (default: 8000).",
+    )
+    serve_parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Enable auto-reload during local development.",
+    )
     return parser
 
 
@@ -148,6 +166,17 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"Camera session ended ({result.processed_frames} frames, "
             f"{result.unique_track_count} unique tracks, counts={result.counts_by_class}"
             f"{saved_msg})."
+        )
+        return
+
+    if args.command == "serve":
+        import uvicorn
+
+        uvicorn.run(
+            "object_tracker.api:app",
+            host=args.host,
+            port=args.port,
+            reload=args.reload,
         )
 
 

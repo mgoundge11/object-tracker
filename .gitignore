@@ -19,6 +19,7 @@ htmlcov/
 runs/
 uploads/
 outputs/
+data/
 
 # IDE & OS
 .vscode/

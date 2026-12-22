@@ -10,8 +10,11 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "av>=13.0.0",
+    "fastapi>=0.115.0",
     "numpy>=1.26.0,<3.0.0",
+    "python-multipart>=0.0.12",
     "ultralytics>=8.3.0",
+    "uvicorn[standard]>=0.32.0",
 ]
 
 [project.scripts]
@@ -19,6 +22,7 @@ object-tracker = "object_tracker.cli:main"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.27.0",
     "pytest>=8.3.0",
     "ruff>=0.8.0",
 ]
