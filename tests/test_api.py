@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,6 +70,14 @@ def _build_test_client(tmp_path: Path) -> TestClient:
 
 def test_health_and_classes_endpoints(tmp_path: Path) -> None:
     with _build_test_client(tmp_path) as client:
+        index_resp = client.get("/")
+        assert index_resp.status_code == 200
+        assert "text/html" in index_resp.headers["content-type"]
+        assert "YOLO26 Object Tracker" in index_resp.text
+
+        js_resp = client.get("/static/app.js")
+        assert js_resp.status_code == 200
+
         health_resp = client.get("/health")
         assert health_resp.status_code == 200
         assert health_resp.json()["status"] == "ok"
@@ -136,3 +145,31 @@ def test_create_job_rejects_invalid_inputs(tmp_path: Path) -> None:
 
         missing_job = client.get("/api/jobs/nonexistent")
         assert missing_job.status_code == 404
+
+
+def test_websocket_webcam_tracking(tmp_path: Path) -> None:
+    frame = np.zeros((120, 160, 3), dtype=np.uint8)
+    ok, buf = cv2.imencode(".jpg", frame)
+    assert ok
+    b64_frame = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+    with _build_test_client(tmp_path) as client:
+        with client.websocket_connect("/ws/track-webcam") as ws:
+            ws.send_json(
+                {
+                    "image": b64_frame,
+                    "classes": ["person", "car"],
+                    "tracker": "bytetrack",
+                    "confidence": 0.3,
+                }
+            )
+            msg = ws.receive_json()
+            assert msg["frame_width"] == 160
+            assert msg["frame_height"] == 120
+            assert msg["unique_track_count"] == 2
+            assert msg["counts_by_class"] == {"car": 1, "person": 1}
+            assert len(msg["detections"]) == 2
+
+            ws.send_json({"action": "reset"})
+            reset_msg = ws.receive_json()
+            assert reset_msg == {"status": "reset"}

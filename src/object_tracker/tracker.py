@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import cv2
+import numpy as np
 
 from object_tracker.coco_classes import COCO_CLASSES, resolve_class_ids
 from object_tracker.video import (
@@ -334,3 +336,91 @@ class ObjectTrackerService:
             unique_track_count=len(all_unique_ids),
             counts_by_class=counts_by_class,
         )
+
+    def create_frame_session(self) -> FrameTrackerSession:
+        """Create a stateful frame-by-frame tracker session (e.g. for WebSocket webcam)."""
+        return FrameTrackerSession(self)
+
+
+class FrameTrackerSession:
+    """Stateful per-connection frame tracker for live browser webcam streams."""
+
+    def __init__(self, service: ObjectTrackerService) -> None:
+        self._service = service
+        self._active_tracker: TrackerName | None = None
+        self._all_unique_ids: set[int] = set()
+        self._unique_ids_by_class: dict[str, set[int]] = defaultdict(set)
+
+    def reset(self) -> None:
+        """Clear accumulated track IDs and reset Ultralytics tracker state."""
+        model = self._service.get_model()
+        _reset_predictor_trackers(model)
+        self._all_unique_ids.clear()
+        self._unique_ids_by_class.clear()
+        self._active_tracker = None
+
+    def process_jpeg_bytes(
+        self,
+        jpeg_bytes: bytes,
+        selected_classes: Sequence[str | int] | None = None,
+        tracker_type: TrackerName | None = None,
+        confidence: float | None = None,
+    ) -> dict[str, Any]:
+        """Decode a JPEG frame, run tracking with persisted IDs, and return JSON metrics."""
+        arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None:
+            raise ValueError("Invalid JPEG frame data.")
+
+        active_tracker, class_ids, _ = self._service._resolve_tracker_and_classes(
+            selected_classes, tracker_type
+        )
+        conf = self._service.config.confidence if confidence is None else float(confidence)
+        if not 0.0 < conf <= 1.0:
+            raise ValueError("confidence must be in (0.0, 1.0].")
+
+        model = self._service.get_model()
+        if self._active_tracker is None or self._active_tracker != active_tracker:
+            _reset_predictor_trackers(model)
+            self._active_tracker = active_tracker
+
+        t0 = time.perf_counter()
+        results = model.track(
+            frame,
+            persist=True,
+            tracker=f"{active_tracker}.yaml",
+            classes=class_ids,
+            conf=conf,
+            iou=self._service.config.iou,
+            imgsz=self._service.config.imgsz,
+            verbose=False,
+        )
+        inference_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+        detections = _extract_detections(results[0]) if results else []
+        for det in detections:
+            self._all_unique_ids.add(det.track_id)
+            self._unique_ids_by_class[det.class_name].add(det.track_id)
+
+        height, width = frame.shape[:2]
+        return {
+            "frame_width": width,
+            "frame_height": height,
+            "inference_ms": inference_ms,
+            "tracker": active_tracker,
+            "unique_track_count": len(self._all_unique_ids),
+            "counts_by_class": {
+                cls_name: len(ids)
+                for cls_name, ids in sorted(self._unique_ids_by_class.items())
+            },
+            "detections": [
+                {
+                    "track_id": det.track_id,
+                    "class_id": det.class_id,
+                    "class_name": det.class_name,
+                    "confidence": round(det.confidence, 3),
+                    "bbox": list(det.bbox),
+                }
+                for det in detections
+            ],
+        }

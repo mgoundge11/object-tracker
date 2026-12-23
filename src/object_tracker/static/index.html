@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YOLO26 Object Tracker</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div>
+        <span class="badge">YOLO26 + ByteTrack / BoT-SORT</span>
+        <h1>Video &amp; Webcam Object Tracker</h1>
+        <p class="subtitle">
+          Upload a video or use your live webcam, pick common objects from the dropdown, and track them in real time.
+        </p>
+      </div>
+      <a class="docs-link" href="/docs" target="_blank" rel="noopener noreferrer">API Docs (/docs)</a>
+    </header>
+
+    <main class="grid">
+      <section class="card controls-card">
+        <h2>1. Configure Tracking</h2>
+
+        <div class="mode-tabs" role="tablist" aria-label="Input Source">
+          <button type="button" id="tab-video" class="mode-tab active" role="tab" aria-selected="true">
+            Upload Video
+          </button>
+          <button type="button" id="tab-webcam" class="mode-tab" role="tab" aria-selected="false">
+            Live Webcam
+          </button>
+        </div>
+
+        <form id="track-form">
+          <div id="video-source-section" class="field">
+            <label for="video-input">Input Video</label>
+            <div id="drop-zone" class="drop-zone" tabindex="0">
+              <input id="video-input" name="file" type="file" accept=".mp4,.mov,.avi,.mkv,.webm,video/*" hidden />
+              <div id="drop-zone-text">
+                <strong>Click to select</strong> or drag &amp; drop a video file
+                <span class="hint">MP4, MOV, AVI, MKV, WEBM (max 100 MB)</span>
+              </div>
+              <div id="file-info" class="file-info hidden"></div>
+            </div>
+            <video id="input-preview" class="video-preview hidden" controls muted playsinline></video>
+          </div>
+
+          <div id="webcam-source-section" class="field hidden">
+            <label>Laptop / Browser Camera</label>
+            <div class="webcam-controls-box">
+              <p class="hint" style="margin-top: 0;">
+                Streams frames over WebSocket to YOLO26 and draws live Track IDs &amp; trails directly over your camera feed.
+              </p>
+              <div class="webcam-btn-row">
+                <button type="button" id="start-webcam-btn" class="primary-btn">Start Webcam</button>
+                <button type="button" id="stop-webcam-btn" class="secondary-btn hidden">Stop Webcam</button>
+                <button type="button" id="reset-webcam-btn" class="secondary-btn hidden">Reset Track IDs</button>
+              </div>
+              <label class="mirror-toggle">
+                <input type="checkbox" id="mirror-webcam" checked />
+                <span>Mirror camera preview</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label for="class-search">Objects to Track (COCO Dropdown)</label>
+              <div class="preset-actions">
+                <button type="button" class="chip-btn" id="preset-common">People &amp; Vehicles</button>
+                <button type="button" class="chip-btn" id="clear-classes">All Classes</button>
+              </div>
+            </div>
+
+            <div class="dropdown-wrapper" id="class-dropdown">
+              <button type="button" id="dropdown-toggle" class="dropdown-toggle" aria-expanded="false">
+                <span id="dropdown-summary">All 80 COCO classes (default)</span>
+                <span class="chevron">&#9662;</span>
+              </button>
+
+              <div id="dropdown-menu" class="dropdown-menu hidden">
+                <input
+                  id="class-search"
+                  type="text"
+                  class="search-input"
+                  placeholder="Filter classes (e.g. person, car, dog)..."
+                  autocomplete="off"
+                />
+                <div id="class-options" class="class-options"></div>
+              </div>
+            </div>
+
+            <div id="selected-chips" class="selected-chips"></div>
+          </div>
+
+          <div class="row-2">
+            <div class="field">
+              <label for="tracker-select">Tracking Algorithm</label>
+              <select id="tracker-select" name="tracker">
+                <option value="bytetrack">ByteTrack (Fast &amp; Smooth)</option>
+                <option value="botsort">BoT-SORT (Camera Motion Comp.)</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="confidence-range">
+                Confidence: <strong id="confidence-value">0.25</strong>
+              </label>
+              <input
+                id="confidence-range"
+                name="confidence"
+                type="range"
+                min="0.10"
+                max="0.90"
+                step="0.05"
+                value="0.25"
+              />
+            </div>
+          </div>
+
+          <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+          <button id="submit-btn" type="submit" class="primary-btn">
+            Start Tracking
+          </button>
+        </form>
+      </section>
+
+      <section class="card results-card">
+        <h2 id="results-heading">2. Tracked Output &amp; Metrics</h2>
+
+        <div id="video-mode-results">
+          <div id="progress-panel" class="progress-panel hidden">
+            <div class="progress-header">
+              <span id="job-status-badge" class="status-badge">queued</span>
+              <span id="progress-percent">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="progress-fill" class="progress-fill" style="width: 0%;"></div>
+            </div>
+            <p id="progress-note" class="hint">Waiting in queue...</p>
+          </div>
+
+          <div id="empty-result" class="empty-state">
+            Upload a video and click <strong>Start Tracking</strong> to see bounding boxes, unique Track IDs, motion trails, and per-class object counts here.
+          </div>
+
+          <div id="result-panel" class="result-panel hidden">
+            <video id="output-video" class="video-player" controls playsinline></video>
+
+            <div class="result-actions">
+              <a id="download-link" class="secondary-btn" href="#" download>Download Tracked MP4</a>
+            </div>
+
+            <div class="metrics-grid">
+              <div class="metric-box">
+                <span class="metric-label">Unique Objects</span>
+                <strong id="metric-unique" class="metric-value">0</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Frames Processed</span>
+                <strong id="metric-frames" class="metric-value">0</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Output FPS</span>
+                <strong id="metric-fps" class="metric-value">0</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Tracker</span>
+                <strong id="metric-tracker" class="metric-value">-</strong>
+              </div>
+            </div>
+
+            <div class="counts-section">
+              <h3>Unique Tracks by Class</h3>
+              <ul id="counts-list" class="counts-list"></ul>
+            </div>
+          </div>
+
+          <div class="history-section">
+            <h3>Recent Jobs</h3>
+            <ul id="jobs-history" class="jobs-history">
+              <li class="hint">No jobs run in this session yet.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="webcam-mode-results" class="hidden">
+          <div id="webcam-empty" class="empty-state">
+            Click <strong>Start Webcam</strong> on the left to begin live object tracking from your camera.
+          </div>
+
+          <div id="webcam-live-panel" class="hidden">
+            <div class="webcam-stage">
+              <video id="webcam-video" autoplay playsinline muted></video>
+              <canvas id="webcam-overlay"></canvas>
+            </div>
+
+            <div class="metrics-grid" style="margin-top: 14px;">
+              <div class="metric-box">
+                <span class="metric-label">Unique Objects</span>
+                <strong id="wc-metric-unique" class="metric-value">0</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">In Frame Now</span>
+                <strong id="wc-metric-current" class="metric-value">0</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Latency</span>
+                <strong id="wc-metric-latency" class="metric-value">0 ms</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Tracker</span>
+                <strong id="wc-metric-tracker" class="metric-value">BYTETRACK</strong>
+              </div>
+            </div>
+
+            <div class="counts-section">
+              <h3>Session Unique Tracks by Class</h3>
+              <ul id="wc-counts-list" class="counts-list"></ul>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, cast
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+    status,
+)
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from object_tracker import __version__
 from object_tracker.coco_classes import list_coco_classes
@@ -19,6 +32,8 @@ from object_tracker.schemas import (
     JobResponse,
 )
 from object_tracker.tracker import SUPPORTED_TRACKERS, TrackerName
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def _parse_class_selection(raw_classes: list[str] | None) -> list[str]:
@@ -50,14 +65,11 @@ def create_app(job_manager: TrackingJobManager | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.job_manager = manager
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-    @app.get("/", tags=["system"])
-    def root() -> dict[str, str]:
-        return {
-            "message": "YOLO26 Object Tracker API is running.",
-            "docs": "/docs",
-            "health": "/health",
-        }
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
 
     @app.get("/health", response_model=HealthResponse, tags=["system"])
     def health() -> HealthResponse:
@@ -144,6 +156,58 @@ def create_app(job_manager: TrackingJobManager | None = None) -> FastAPI:
             media_type="video/mp4",
             filename=f"tracked_{job.filename.rsplit('.', 1)[0]}.mp4",
         )
+
+    @app.websocket("/ws/track-webcam")
+    async def track_webcam_ws(websocket: WebSocket) -> None:
+        await websocket.accept()
+        session = manager.tracker_service.create_frame_session()
+        session.reset()
+
+        try:
+            while True:
+                payload = await websocket.receive_json()
+                if payload.get("action") == "reset":
+                    await asyncio.to_thread(session.reset)
+                    await websocket.send_json({"status": "reset"})
+                    continue
+
+                raw_image = payload.get("image")
+                if not isinstance(raw_image, str) or not raw_image:
+                    await websocket.send_json({"error": "Missing base64 image frame."})
+                    continue
+
+                encoded = raw_image.split(",", 1)[1] if "," in raw_image else raw_image
+                try:
+                    jpeg_bytes = base64.b64decode(encoded, validate=True)
+                except Exception:
+                    await websocket.send_json({"error": "Invalid base64 image encoding."})
+                    continue
+
+                raw_classes = payload.get("classes")
+                selected_classes = (
+                    [str(c) for c in raw_classes] if isinstance(raw_classes, list) else None
+                )
+                tracker_val = str(payload.get("tracker", "bytetrack")).strip().lower()
+                if tracker_val not in SUPPORTED_TRACKERS:
+                    await websocket.send_json(
+                        {"error": f"Unsupported tracker '{tracker_val}'."}
+                    )
+                    continue
+
+                confidence = float(payload.get("confidence", 0.25))
+                try:
+                    result = await asyncio.to_thread(
+                        session.process_jpeg_bytes,
+                        jpeg_bytes,
+                        selected_classes=selected_classes,
+                        tracker_type=cast(TrackerName, tracker_val),
+                        confidence=confidence,
+                    )
+                    await websocket.send_json(result)
+                except ValueError as exc:
+                    await websocket.send_json({"error": str(exc)})
+        except WebSocketDisconnect:
+            return
 
     return app
 
